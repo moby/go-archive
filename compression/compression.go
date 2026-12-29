@@ -192,9 +192,7 @@ func CompressStream(dest io.Writer, compression Compression) (io.WriteCloser, er
 }
 
 func xzDecompress(ctx context.Context, archive io.Reader) (io.ReadCloser, error) {
-	args := []string{"xz", "-d", "-c", "-q"}
-
-	return cmdStream(exec.CommandContext(ctx, args[0], args[1:]...), archive)
+	return runDecompressor(ctx, archive, "xz", "-d", "-c", "-q")
 }
 
 func gzipDecompress(ctx context.Context, buf io.Reader) (io.ReadCloser, error) {
@@ -217,7 +215,30 @@ func gzipDecompress(ctx context.Context, buf io.Reader) (io.ReadCloser, error) {
 
 	log.G(ctx).Debugf("Using %s to decompress", unpigzPath)
 
-	return cmdStream(exec.CommandContext(ctx, unpigzPath, "-d", "-c"), buf) // #nosec G204 -- Subprocess launched with variable
+	return runDecompressor(ctx, buf, unpigzPath, "-d", "-c")
+}
+
+// runDecompressor runs an external program that decompresses in, and returns
+// its stdout as a stream.
+//
+// The program parses untrusted data, and only needs its standard streams. If
+// the current process is root, the program runs without privileges. This is not
+// always possible, for example if the user ID is not mapped in the current user
+// namespace, or if only root can access the executable. The program then runs
+// with the privileges of the current process.
+func runDecompressor(ctx context.Context, in io.Reader, name string, args ...string) (io.ReadCloser, error) {
+	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- Subprocess launched with variable
+	if dropPrivileges(cmd) {
+		// An error means that the program did not start, so nothing was read
+		// from in.
+		out, err := cmdStream(cmd, in)
+		if err == nil {
+			return out, nil
+		}
+		log.G(ctx).WithError(err).Debugf("failed to run %s without privileges", name)
+		cmd = exec.CommandContext(ctx, name, args...) // #nosec G204 -- Subprocess launched with variable
+	}
+	return cmdStream(cmd, in)
 }
 
 // cmdStream executes a command, and returns its stdout as a stream.
